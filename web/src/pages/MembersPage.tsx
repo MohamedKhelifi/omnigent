@@ -47,6 +47,7 @@ import {
   resetUserPassword,
 } from "@/lib/accountsApi";
 import { getCurrentIsAdmin, resolveIdentity } from "@/lib/identity";
+import { type AdminUserUsage, fetchAdminUsage } from "@/lib/usageApi";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isSingleUserMode } from "@/lib/capabilities";
 
@@ -64,6 +65,9 @@ export function MembersPage() {
   const [meId, setMeId] = useState<string | null>(null);
   const [users, setUsers] = useState<AccountListEntry[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Per-user cost columns (admin roster report). null means the report is
+  // unavailable (older server, request failed); the columns then show a dash.
+  const [usage, setUsage] = useState<Record<string, AdminUserUsage> | null>(null);
 
   // Modal state (only one open at a time — keeps the render simple).
   const [inviteResult, setInviteResult] = useState<InviteCreated | null>(null);
@@ -103,7 +107,13 @@ export function MembersPage() {
       setMeId(userId);
       const isAdmin = getCurrentIsAdmin();
       setMeIsAdmin(isAdmin);
-      if (isAdmin) await refresh();
+      if (isAdmin) {
+        await refresh();
+        const report = await fetchAdminUsage();
+        if (report !== null) {
+          setUsage(Object.fromEntries(report.users.map((entry) => [entry.user_id, entry])));
+        }
+      }
     })();
   }, [refresh, isSingleUser]);
 
@@ -223,6 +233,10 @@ export function MembersPage() {
                 <th className="px-3 py-2 font-medium">Username</th>
                 <th className="px-3 py-2 font-medium">Role</th>
                 <th className="px-3 py-2 font-medium">Last login</th>
+                <th className="px-3 py-2 text-right font-medium">Cost (today)</th>
+                <th className="px-3 py-2 text-right font-medium">Cost (7d)</th>
+                <th className="px-3 py-2 text-right font-medium">Cost (30d)</th>
+                <th className="px-3 py-2 text-right font-medium">Cost (all time)</th>
                 {manageable && <th className="px-3 py-2 text-right font-medium">Actions</th>}
               </tr>
             </thead>
@@ -245,6 +259,18 @@ export function MembersPage() {
                   </td>
                   <td className="px-3 py-2 align-middle text-muted-foreground">
                     {formatEpoch(u.last_login_at)}
+                  </td>
+                  <td className="px-3 py-2 text-right align-middle text-muted-foreground">
+                    {formatUsd(usage?.[u.id]?.cost_today)}
+                  </td>
+                  <td className="px-3 py-2 text-right align-middle text-muted-foreground">
+                    {formatUsd(usage?.[u.id]?.cost_last_7d)}
+                  </td>
+                  <td className="px-3 py-2 text-right align-middle text-muted-foreground">
+                    {formatUsd(usage?.[u.id]?.cost_last_30d)}
+                  </td>
+                  <td className="px-3 py-2 text-right align-middle text-muted-foreground">
+                    {formatUsd(usage?.[u.id]?.total_cost_usd)}
                   </td>
                   {manageable && (
                     <td className="px-3 py-2 text-right">
@@ -475,6 +501,11 @@ function rebaseUrl(serverUrl: string): string {
   } catch {
     return serverUrl;
   }
+}
+
+function formatUsd(value: number | undefined): string {
+  if (value === undefined) return "\u2014";
+  return `$${value.toFixed(2)}`;
 }
 
 function formatEpoch(epoch: number | null): string {

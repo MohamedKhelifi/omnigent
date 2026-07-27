@@ -4095,3 +4095,72 @@ class PolicyEvaluationRequestEvent(_SSEEventBase):
 
 
 HarnessStreamEvent = ServerStreamEvent | InjectionConsumedEvent | PolicyEvaluationRequestEvent
+
+
+class AdminDailyCost(BaseModel):
+    """
+    One UTC day of server-wide spend inside :class:`AdminUsageReport`.
+
+    :param day_utc: The day, zero-padded ``"YYYY-MM-DD"``.
+    :param cost_usd: Total spend recorded on that day, all users summed.
+    """
+
+    day_utc: str
+    cost_usd: float = 0.0
+
+
+class AdminModelUsage(BaseModel):
+    """
+    One model's server-wide spend inside :class:`AdminUsageReport`.
+
+    Sourced from each session's ``by_model`` breakdown, so it reflects the
+    sessions currently on the server (deleted sessions drop out); the
+    day-window totals come from the daily rollup and remain exhaustive.
+
+    :param model: The harness model id, e.g. ``"claude-sonnet-4-6"``.
+    :param cost_usd: Total spend attributed to the model.
+    """
+
+    model: str
+    cost_usd: float = 0.0
+
+
+class AdminUserUsage(BaseModel):
+    """
+    One user's cost summary inside :class:`AdminUsageReport`.
+
+    Calendar-day windows summed from the ``user_daily_cost`` rollup, which
+    attributes spend to the UTC day it occurred on.
+
+    :param user_id: The user the row describes, e.g. ``"alice@example.com"``.
+    :param cost_today: Total spend on the current UTC day.
+    :param cost_last_7d: Total spend over the last 7 UTC days (incl. today).
+    :param cost_last_30d: Total spend over the last 30 UTC days (incl. today).
+    :param total_cost_usd: All-time total spend from the daily rollup.
+    """
+
+    object: Literal["admin_user_usage"] = "admin_user_usage"
+    user_id: str
+    cost_today: float = 0.0
+    cost_last_7d: float = 0.0
+    cost_last_30d: float = 0.0
+    total_cost_usd: float = 0.0
+    models: dict[str, float] = Field(default_factory=dict)
+
+
+class AdminUsageReport(BaseModel):
+    """
+    Server-wide per-user cost summary for admins (``GET /v1/usage/admin``).
+
+    :param users: One row per user with recorded spend, highest all-time
+        spend first.
+    """
+
+    object: Literal["admin_usage_report"] = "admin_usage_report"
+    cost_today: float = 0.0
+    cost_last_7d: float = 0.0
+    cost_last_30d: float = 0.0
+    total_cost_usd: float = 0.0
+    daily: list[AdminDailyCost] = Field(default_factory=list)
+    models: list[AdminModelUsage] = Field(default_factory=list)
+    users: list[AdminUserUsage] = Field(default_factory=list)

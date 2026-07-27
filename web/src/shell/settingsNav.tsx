@@ -11,6 +11,7 @@ import {
   ArchiveIcon,
   ArrowLeftIcon,
   DownloadIcon,
+  CoinsIcon,
   GitBranchIcon,
   KeyboardIcon,
   PaletteIcon,
@@ -38,6 +39,7 @@ export type SettingsSectionId =
   | "members"
   | "policies"
   | "sharing"
+  | "usage"
   | "archived"
   | "cli"
   | "updates";
@@ -48,6 +50,7 @@ const SECTION_IDS: readonly SettingsSectionId[] = [
   "shortcuts",
   "account",
   "members",
+  "usage",
   "policies",
   "sharing",
   "archived",
@@ -120,6 +123,7 @@ export function settingsNavGroups(
     // to a solo user's own sessions too.
     const adminItems: SettingsNavItem[] = [];
     if (!isSingleUser) adminItems.push({ id: "members", label: "Members", icon: UsersIcon });
+    if (!isSingleUser) adminItems.push({ id: "usage", label: "Usage", icon: CoinsIcon });
     adminItems.push({ id: "policies", label: "Policies", icon: ShieldCheckIcon });
     if (!isSingleUser) adminItems.push({ id: "sharing", label: "Sharing", icon: Share2Icon });
     groups.push({ title: "Admin", items: adminItems });

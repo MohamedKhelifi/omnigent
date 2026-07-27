@@ -2162,6 +2162,19 @@ def create_app(
         prefix="/v1",
         tags=["sessions"],
     )
+    # Per-user LLM cost report (admin roster view). User-scoped, not
+    # session-scoped, so it gets its own router.
+    from omnigent.server.routes.usage import create_usage_router
+
+    app.include_router(
+        create_usage_router(
+            conversation_store,
+            auth_provider=auth_provider,
+            permission_store=permission_store,
+        ),
+        prefix="/v1",
+        tags=["usage"],
+    )
     app.include_router(
         create_imports_router(
             conversation_store,

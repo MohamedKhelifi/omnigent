@@ -34,6 +34,10 @@ vi.mock("@/lib/identity", () => ({
   resolveIdentity: vi.fn(),
   getCurrentIsAdmin: vi.fn(),
 }));
+vi.mock("@/lib/usageApi", () => ({
+  fetchAdminUsage: vi.fn().mockResolvedValue(null),
+}));
+
 vi.mock("@/lib/accountsApi", () => ({
   listUsers: vi.fn(),
   createInvite: vi.fn(),
