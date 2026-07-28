@@ -177,6 +177,9 @@ import { cn } from "@/lib/utils";
 const MembersPage = lazy(() =>
   import("@/pages/MembersPage").then((m) => ({ default: m.MembersPage })),
 );
+const UsagePage = lazy(() =>
+  import("@/pages/UsagePage").then((m) => ({ default: m.UsagePage })),
+);
 const PoliciesPage = lazy(() =>
   import("@/pages/PoliciesPage").then((m) => ({ default: m.PoliciesPage })),
 );
@@ -205,13 +208,20 @@ export function SettingsPage() {
   // Rendered in ANY multi-user mode (accounts AND OIDC), not gated on
   // `accountsEnabled` — the nav + pages handle admin gating, and Members runs
   // read-only under OIDC (no password actions).
-  if (section === "members" || section === "policies" || section === "sharing") {
+  if (
+    section === "members" ||
+    section === "policies" ||
+    section === "sharing" ||
+    section === "usage"
+  ) {
     return (
       <Suspense fallback={null}>
         {section === "members" ? (
           <MembersPage />
         ) : section === "policies" ? (
           <PoliciesPage />
+        ) : section === "usage" ? (
+          <UsagePage />
         ) : (
           <SharingPage />
         )}

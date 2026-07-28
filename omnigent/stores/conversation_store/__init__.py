@@ -1088,6 +1088,37 @@ class ConversationStore(ABC):
         ...
 
     @abstractmethod
+    def sum_daily_cost_by_user(self, since_day_utc: str) -> dict[str, float]:
+        """
+        Sum LLM spend per user over all UTC days ``>= since_day_utc``.
+
+        Backs the admin usage report: one grouped query over the daily
+        rollup instead of a per-user fan-out. Day strings compare
+        lexicographically (zero-padded ``"YYYY-MM-DD"``), so the range is
+        a plain ``>=`` on the string column.
+
+        :param since_day_utc: Inclusive lower-bound UTC day as an ISO date
+            string ``"YYYY-MM-DD"``, e.g. ``"2026-06-05"``.
+        :returns: A ``{user_id: cost_usd}`` map covering every user with at
+            least one rollup row in the range; empty when none.
+        """
+        ...
+
+    @abstractmethod
+    def list_daily_cost(self, since_day_utc: str) -> list[tuple[str, str, float]]:
+        """
+        List daily rollup rows over all UTC days ``>= since_day_utc``.
+
+        Backs the admin usage report's daily-trend series. Day strings
+        compare lexicographically (zero-padded ``"YYYY-MM-DD"``).
+
+        :param since_day_utc: Inclusive lower-bound UTC day as an ISO date
+            string ``"YYYY-MM-DD"``.
+        :returns: ``(day_utc, user_id, cost_usd)`` tuples, day ascending.
+        """
+        ...
+
+    @abstractmethod
     def get_daily_cost_state(self, user_id: str, day_utc: str) -> dict[str, float]:
         """
         Return a user's daily cost rollup state for one UTC day.

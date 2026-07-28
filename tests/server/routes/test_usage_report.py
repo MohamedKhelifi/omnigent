@@ -1,11 +1,12 @@
-"""Tests for the ``GET /v1/usage`` report builder and its helpers."""
+"""Tests for the ``/v1/usage`` report builders and their helpers."""
 
 from __future__ import annotations
 
 import pytest
 
-from omnigent.server.auth import RESERVED_USER_LOCAL
+from omnigent.server.auth import LEVEL_OWNER, RESERVED_USER_LOCAL
 from omnigent.server.routes.usage import (
+    _build_admin_usage_report,
     _build_usage_report,
     _day_offset,
     _session_cost,
@@ -14,6 +15,7 @@ from omnigent.server.routes.usage import (
 from omnigent.stores.conversation_store.sqlalchemy_store import (
     SqlAlchemyConversationStore,
 )
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 
 _DAY = 86_400
 # Agent ids are stored as 16-byte uuids, so tests use a valid 32-char hex id.
@@ -198,4 +200,98 @@ def test_sum_daily_cost_range(db_uri: str) -> None:
     assert store.sum_daily_cost("alice", "2026-07-10") == 6.0  # 10th + 20th
     assert store.sum_daily_cost("alice", "0000-00-00") == 7.0  # all-time
     assert store.sum_daily_cost("alice", "2026-08-01") == 0.0  # nothing in range
+
+
+def test_sum_daily_cost_by_user_groups_per_user(db_uri: str) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    store.add_daily_cost("alice", "2026-07-01", 1.0)
+    store.add_daily_cost("alice", "2026-07-20", 2.0)
+    store.add_daily_cost("bob", "2026-07-20", 4.0)
+
+    assert store.sum_daily_cost_by_user("0000-00-00") == {"alice": 3.0, "bob": 4.0}
+    assert store.sum_daily_cost_by_user("2026-07-10") == {"alice": 2.0, "bob": 4.0}
+    assert store.sum_daily_cost_by_user("2026-08-01") == {}
+
+
+def test_list_daily_cost_rows_day_ascending(db_uri: str) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    store.add_daily_cost("alice", "2026-07-02", 2.0)
+    store.add_daily_cost("bob", "2026-07-01", 1.0)
+    store.add_daily_cost("alice", "2026-06-01", 8.0)  # before the bound, excluded
+
+    assert store.list_daily_cost("2026-07-01") == [
+        ("2026-07-01", "bob", 1.0),
+        ("2026-07-02", "alice", 2.0),
+    ]
+
+
+def test_build_admin_usage_report_windows_trend_and_models(
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    permissions = SqlAlchemyPermissionStore(db_uri)
+
+    # Window totals come from the rollup: alice spends today + within 7d,
+    # bob only far in the past (all-time only).
+    store.add_daily_cost("alice", "2026-07-22", 1.0)  # today
+    store.add_daily_cost("alice", "2026-07-18", 2.0)  # within 7d
+    store.add_daily_cost("bob", "2026-05-01", 8.0)  # older, all-time only
+
+    # Model breakdowns come from the sessions: one owned by alice, one with
+    # no owner grant (recorded pre-auth) attributing to the local owner.
+    owned = _add_session(
+        store,
+        monkeypatch,
+        ts=1_784_678_000,
+        cost=1.5,
+        by_model={"claude-sonnet-4-6": {"total_cost_usd": 1.5}},
+        title="alice's",
+    )
+    permissions.grant("alice", owned, LEVEL_OWNER)
+    _add_session(
+        store,
+        monkeypatch,
+        ts=1_784_678_100,
+        cost=0.5,
+        by_model={"claude-opus-4-8": {"total_cost_usd": 0.5}},
+        title="pre-auth",
+    )
+
+    # 1_784_678_400 == 2026-07-22T00:00:00Z.
+    monkeypatch.setattr("omnigent.db.utils.now_epoch", lambda: 1_784_678_400)
+    report = _build_admin_usage_report(store)
+
+    # Server-wide header: the per-user windows summed.
+    assert report.cost_today == 1.0
+    assert report.cost_last_7d == 3.0
+    assert report.cost_last_30d == 3.0
+    assert report.total_cost_usd == 11.0
+
+    # Users ranked by all-time rollup spend; models attributed to the owner.
+    # The ownerless session's spend shows in the server-wide model ranking
+    # but adds no roster row (the roster is sourced from the rollup).
+    assert [u.user_id for u in report.users] == ["bob", "alice"]
+    assert report.users[0].models == {}
+    assert report.users[1].cost_today == 1.0
+    assert report.users[1].models == {"claude-sonnet-4-6": 1.5}
+    assert {m.model: m.cost_usd for m in report.models} == {
+        "claude-sonnet-4-6": 1.5,
+        "claude-opus-4-8": 0.5,
+    }
+
+    # Daily trend: the last 14 days only, oldest first.
+    assert [(d.day_utc, d.cost_usd) for d in report.daily] == [
+        ("2026-07-18", 2.0),
+        ("2026-07-22", 1.0),
+    ]
+
+
+def test_build_admin_usage_report_empty(db_uri: str) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    report = _build_admin_usage_report(store)
+    assert report.users == []
+    assert report.models == []
+    assert report.daily == []
+    assert report.total_cost_usd == 0.0
     assert store.sum_daily_cost("nobody", "0000-00-00") == 0.0

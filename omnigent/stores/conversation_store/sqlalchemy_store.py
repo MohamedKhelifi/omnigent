@@ -1515,6 +1515,42 @@ class SqlAlchemyConversationStore(ConversationStore):
             ).scalar_one()
             return float(total or 0.0)
 
+    def sum_daily_cost_by_user(self, since_day_utc: str) -> dict[str, float]:
+        """
+        Sum LLM spend per user over all UTC days ``>= since_day_utc``.
+
+        See :meth:`ConversationStore.sum_daily_cost_by_user`. A single
+        ``GROUP BY user_id`` aggregation over the same workspace-scoped
+        rows :meth:`get_daily_cost` reads one user at a time.
+        """
+        with self._session() as session:
+            rows = session.execute(
+                select(SqlUserDailyCost.user_id, func.sum(SqlUserDailyCost.cost_usd))
+                .where(SqlUserDailyCost.workspace_id == current_workspace_id())
+                .where(SqlUserDailyCost.day_utc >= since_day_utc)
+                .group_by(SqlUserDailyCost.user_id)
+            ).all()
+            return {user_id: float(total or 0.0) for user_id, total in rows}
+
+    def list_daily_cost(self, since_day_utc: str) -> list[tuple[str, str, float]]:
+        """
+        List daily rollup rows over all UTC days ``>= since_day_utc``.
+
+        See :meth:`ConversationStore.list_daily_cost`.
+        """
+        with self._session() as session:
+            rows = session.execute(
+                select(
+                    SqlUserDailyCost.day_utc,
+                    SqlUserDailyCost.user_id,
+                    SqlUserDailyCost.cost_usd,
+                )
+                .where(SqlUserDailyCost.workspace_id == current_workspace_id())
+                .where(SqlUserDailyCost.day_utc >= since_day_utc)
+                .order_by(SqlUserDailyCost.day_utc)
+            ).all()
+            return [(day, user, float(cost or 0.0)) for day, user, cost in rows]
+
     def get_daily_cost_state(self, user_id: str, day_utc: str) -> dict[str, float]:
         """
         Return a user's daily cost rollup state for one UTC day.
