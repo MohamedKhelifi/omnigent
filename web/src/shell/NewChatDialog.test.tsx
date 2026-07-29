@@ -72,6 +72,14 @@ vi.mock("@/hooks/useConversations", async (importOriginal) => ({
   // host/workspace defaults under test still apply on ?project= visits.
   useNewestProjectSession: () => ({ data: null, isError: false }),
 }));
+// The codex pre-create model catalog fires its own authenticatedFetch once
+// the picker menu opens; keep it synchronous and empty so create-session
+// fetch assertions only observe the POST/PATCH calls they own. The section's
+// behavior is covered in NewChatDialog.flow.test.tsx.
+vi.mock("@/lib/codexCatalogModels", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/codexCatalogModels")>()),
+  useCodexCatalog: () => ({ models: [], defaultModel: null }),
+}));
 // The harness-label catalog is not under test here. Keep it synchronous so
 // create-session fetch assertions only observe the POST/PATCH calls they own.
 vi.mock("@/lib/agentLabels", async (importOriginal) => ({

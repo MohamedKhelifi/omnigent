@@ -80,6 +80,7 @@ import { readDefaultBaseBranch } from "@/lib/baseBranchPreferences";
 import { readHarnessOptions, writeHarnessOption } from "@/lib/modePreferences";
 import { useBrainHarnessLabels } from "@/lib/agentLabels";
 import { CLAUDE_NATIVE_MODELS } from "@/lib/claudeNativeModels";
+import { useCodexCatalog, type CodexCatalogModel } from "@/lib/codexCatalogModels";
 import { sortAgentsForDisplay } from "@/lib/agentGrouping";
 import { cn } from "@/lib/utils";
 import {
@@ -1255,6 +1256,76 @@ function ModelEffortOptions({
   );
 }
 
+/**
+ * Model radio section for codex-native agents, rendered inside the unified
+ * picker's submenu. Unlike the claude section's five-alias vocabulary, the
+ * codex catalog is the provider's full listing (hundreds of ids on an
+ * OpenRouter gateway), so the list scrolls and a filter input narrows it.
+ * The pick rides along to the create as ``model_override``; unselected
+ * ("") omits the override so the launch falls back to the provider
+ * family's configured default model.
+ */
+function CodexModelOptions({
+  models,
+  defaultModel,
+  value,
+  onValueChange,
+}: {
+  models: CodexCatalogModel[];
+  defaultModel: string | null;
+  value: string;
+  onValueChange: (model: string) => void;
+}) {
+  const [filter, setFilter] = useState("");
+  const lower = filter.trim().toLowerCase();
+  const filtered = lower
+    ? models.filter(
+        (m) =>
+          m.id.toLowerCase().includes(lower) ||
+          (m.displayName ?? "").toLowerCase().includes(lower),
+      )
+    : models;
+  return (
+    <>
+      <div className="px-2 pt-1.5 pb-0.5 text-[11px] font-medium text-muted-foreground">Model</div>
+      <div className="px-2 pb-1">
+        <input
+          type="text"
+          value={filter}
+          placeholder="Filter models…"
+          data-testid="new-chat-landing-codex-model-filter"
+          onChange={(e) => setFilter(e.target.value)}
+          // Radix menus own keydown for typeahead/roving focus; without the
+          // stop the menu would steal every keystroke from the input.
+          onKeyDown={(e) => e.stopPropagation()}
+          className="w-full rounded border border-border bg-background px-2 py-1 text-xs placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-ring"
+        />
+      </div>
+      <div className="max-h-56 overflow-y-auto">
+        <DropdownMenuRadioGroup value={value} onValueChange={onValueChange}>
+          {filtered.map((m) => (
+            <DropdownMenuRadioItem
+              key={m.id}
+              value={m.id}
+              data-testid={`new-chat-landing-codex-model-${m.id}`}
+              onSelect={(event) => event.preventDefault()}
+              className="rounded-sm py-1 pl-2 text-xs"
+            >
+              <span className="min-w-0 flex-1 truncate">{m.displayName ?? m.id}</span>
+              {m.id === defaultModel && (
+                <span className="ml-2 shrink-0 text-[10px] text-muted-foreground/70">default</span>
+              )}
+            </DropdownMenuRadioItem>
+          ))}
+          {filtered.length === 0 && (
+            <div className="px-2 py-1.5 text-xs text-muted-foreground/70">No models match.</div>
+          )}
+        </DropdownMenuRadioGroup>
+      </div>
+    </>
+  );
+}
+
 /** Group / section header inside the picker dropdown (plain div, so Radix
  * doesn't claim roving focus for it — mirrors the in-session picker). */
 function PickerSectionHeader({ children }: { children: ReactNode }) {
@@ -1348,6 +1419,19 @@ function AgentHarnessPicker({
   // menu (see the sub-trigger onClick below) without diving into the submenu.
   const [open, setOpen] = useState(false);
   const queryClient = useQueryClient();
+
+  // Pre-create codex model catalog (provider listing via the server; see
+  // useCodexCatalog). Fetched only when a codex-native entry can actually
+  // render the section, and only once the menu has been opened — the landing
+  // screen mounts this picker on every visit, and most visits never open it.
+  const [everOpened, setEverOpened] = useState(false);
+  useEffect(() => {
+    if (open) setEverOpened(true);
+  }, [open]);
+  const hasCodexEntry = [...harnessEntries, ...agentEntries].some(
+    (a) => nativeCodingAgentForAvailableAgent(a)?.harness === "codex-native",
+  );
+  const codexCatalog = useCodexCatalog(everOpened && hasCodexEntry);
 
   // Touch devices can't hover, so the desktop knob flyout (a Radix sub-menu
   // that opens on hover) is unreachable there. On mobile we instead swap the
@@ -1483,8 +1567,31 @@ function AgentHarnessPicker({
       // selected agent — the screen's reset-on-agent-change effect clears it
       // otherwise, which is the intended safety property.
       const isCodex = entryHarness === "codex-native";
+      // Codex model pick: live shared state when this entry is selected, else
+      // the stored last pick — validated against the fetched catalog so a
+      // retired id resolves to "" (unselected → no override → family default).
+      const codexModelValue = isSelected
+        ? pickedModel
+        : stored.model != null && codexCatalog.models.some((m) => m.id === stored.model)
+          ? stored.model
+          : "";
       return (
         <>
+          {isCodex && codexCatalog.models.length > 0 && (
+            <>
+              <CodexModelOptions
+                models={codexCatalog.models}
+                defaultModel={codexCatalog.defaultModel}
+                value={codexModelValue}
+                onValueChange={(m) => {
+                  onSelectAgent(agent);
+                  if (entryHarness) writeHarnessOption(entryHarness, { model: m });
+                  setPickedModel(m);
+                }}
+              />
+              <DropdownMenuSeparator />
+            </>
+          )}
           <ApprovalModeOptions
             value={modeValue(
               CODEX_NATIVE_APPROVAL_MODES,
@@ -2321,6 +2428,15 @@ export function NewChatLandingScreen() {
       );
     } else if (supportsApprovalMode) {
       setApprovalMode(resolve(CODEX_NATIVE_APPROVAL_MODES, CODEX_NATIVE_DEFAULT_APPROVAL_MODE));
+      // Codex now carries `model_override` on the create too, so the shared
+      // pickedModel state must be RESEEDED here, not left over from another
+      // harness — e.g. a remembered claude alias ("opus") would otherwise ride
+      // a codex create. codex-native seeds its own per-harness last pick (the
+      // catalog is fetched async, so validation against it happens at render);
+      // other approval-mode harnesses (opencode) reset to "" — no override.
+      setPickedModel(
+        selectedNativeHarness === "codex-native" && stored.model != null ? stored.model : "",
+      );
     } else if (supportsCursorMode) {
       setCursorExecMode(resolve(CURSOR_NATIVE_EXEC_MODES, CURSOR_NATIVE_DEFAULT_EXEC_MODE));
     }
@@ -2819,6 +2935,11 @@ export function NewChatLandingScreen() {
       const agentSupportsPermissionMode = nativeAgentHasCapability(agent, "permissionMode");
       const agentSupportsApprovalMode = nativeAgentHasCapability(agent, "approvalMode");
       const agentSupportsCursorMode = nativeAgentHasCapability(agent, "cursorMode");
+      // codex-native carries the pre-create model pick (see CodexModelOptions);
+      // the other approval-mode harness (opencode) does not — its picker is
+      // in-session only, so a leaked pick must not ride its create.
+      const agentIsCodexNative =
+        nativeCodingAgentForAvailableAgent(agent)?.harness === "codex-native";
 
       let data: { id: string };
 
@@ -2899,11 +3020,15 @@ export function NewChatLandingScreen() {
                     ? (CURSOR_NATIVE_EXEC_MODES.find((m) => m.value === cursorExecMode)?.args ?? [])
                     : undefined,
             // Model + reasoning effort, persisted on the session row before
-            // the runner launches. Only claude-native surfaces the picker, so
-            // only its agents carry the choice; the runner reads them as
-            // `--model` / `--effort` at terminal launch. An unselected ("")
-            // knob is omitted so Claude Code keeps its own configured model.
-            model_override: agentSupportsPermissionMode && pickedModel ? pickedModel : undefined,
+            // the runner launches. claude-native and codex-native surface the
+            // picker; the runner reads the model as `--model` at terminal
+            // launch (codex additionally pins it into its session
+            // config.toml). An unselected ("") knob is omitted so the CLI
+            // keeps its own configured / provider-family default model.
+            model_override:
+              (agentSupportsPermissionMode || agentIsCodexNative) && pickedModel
+                ? pickedModel
+                : undefined,
             reasoning_effort:
               agentSupportsPermissionMode && pickedEffort ? pickedEffort : undefined,
             // Smart routing toggle — server-side, available for any agent.

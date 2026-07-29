@@ -81,6 +81,18 @@ vi.mock("@/hooks/useConversations", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/useConversations")>()),
   useProjects: () => ({ data: [] }),
 }));
+// The codex pre-create model catalog fires its own authenticatedFetch once
+// the picker menu opens; stub it synchronous-and-empty by default so exact
+// create-POST call-count assertions only observe the POST. Tests exercising
+// the codex model section set `codexCatalogStub` to a non-empty catalog.
+let codexCatalogStub: import("@/lib/codexCatalogModels").CodexCatalog = {
+  models: [],
+  defaultModel: null,
+};
+vi.mock("@/lib/codexCatalogModels", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/codexCatalogModels")>()),
+  useCodexCatalog: () => codexCatalogStub,
+}));
 // Dynamic harness-label fetching is covered separately. Keep it synchronous
 // here so exact create-POST call-count assertions only observe the POST.
 vi.mock("@/lib/agentLabels", async (importOriginal) => ({
@@ -185,6 +197,7 @@ beforeEach(() => {
   navigateMock.mockReset();
   setPendingInitialPromptMock.mockReset();
   vi.mocked(authenticatedFetch).mockReset();
+  codexCatalogStub = { models: [], defaultModel: null };
   // Clear the module-level landing draft so a base branch (or other field)
   // left behind by an unmounting test doesn't seed the next one.
   resetLandingDraft();
@@ -723,6 +736,68 @@ describe("NewChatLandingScreen create flow", () => {
     const body = JSON.parse(init.body as string);
     expect(body.labels?.["omnigent.wrapper"]).toBe("opencode-native-ui");
     expect(body.terminal_launch_args).toBeUndefined();
+  });
+
+  it("rides a picked codex model along to create as model_override", async () => {
+    codexCatalogStub = {
+      models: [
+        { id: "openai/gpt-5.1-codex", displayName: "OpenAI: GPT-5.1-Codex" },
+        { id: "openai/gpt-5.3-codex", displayName: "OpenAI: GPT-5.3-Codex" },
+      ],
+      defaultModel: "openai/gpt-5.1-codex",
+    };
+    setAgents([agent({ id: "ag_codex", name: "codex-native-ui", display_name: "Codex" })]);
+    vi.mocked(authenticatedFetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ id: "conv_codex" }),
+    } as unknown as Response);
+
+    renderLanding();
+    await waitForWorkspaceSeed();
+    openAgentConfig("ag_codex");
+    fireEvent.click(screen.getByTestId("new-chat-landing-codex-model-openai/gpt-5.3-codex"));
+    closeMenu();
+
+    typeMessage("go");
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    await waitFor(() => expect(authenticatedFetch).toHaveBeenCalledTimes(1));
+    const [, init] = vi.mocked(authenticatedFetch).mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(init.body as string);
+    expect(body.labels?.["omnigent.wrapper"]).toBe("codex-native-ui");
+    expect(body.model_override).toBe("openai/gpt-5.3-codex");
+  });
+
+  it("does not ride a remembered claude model onto a codex create", async () => {
+    // The model knob state is shared across harness submenus; codex now sends
+    // model_override on create, so a claude alias remembered from an earlier
+    // claude-native session ("opus") must be RESEEDED away when the selection
+    // switches to codex — `claude --model opus` semantics don't exist there.
+    localStorage.setItem(
+      "omnigent:last-mode-by-harness",
+      JSON.stringify({ "claude-native": { model: "opus" } }),
+    );
+    setAgents([
+      agent({ id: "ag_native", name: "claude-native-ui", display_name: "Claude Code" }),
+      agent({ id: "ag_codex", name: "codex-native-ui", display_name: "Codex" }),
+    ]);
+    vi.mocked(authenticatedFetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ id: "conv_codex" }),
+    } as unknown as Response);
+
+    renderLanding();
+    await waitForWorkspaceSeed();
+    // Claude is the initial selection (first agent) and seeds "opus" from the
+    // stored pick; switching to codex must clear it, not carry it.
+    selectAgent("ag_codex");
+
+    typeMessage("go");
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    await waitFor(() => expect(authenticatedFetch).toHaveBeenCalledTimes(1));
+    const [, init] = vi.mocked(authenticatedFetch).mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(init.body as string);
+    expect(body.labels?.["omnigent.wrapper"]).toBe("codex-native-ui");
+    expect(body.model_override).toBeUndefined();
   });
 
   it("omits terminal_launch_args when permission mode is left at default for claude-native", async () => {
