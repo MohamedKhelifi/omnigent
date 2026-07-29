@@ -125,6 +125,22 @@ def _tolerations_from_env() -> list:
         return []
     return parsed
 
+
+# ── PATCH KIAMTECH (candidat upstream) ──────────────────────────────────────
+# The inner bwrap sandbox (native-harness terminals, e.g. the Codex TUI) needs
+# unprivileged user namespaces, which the default RuntimeDefault seccomp
+# profile blocks (clone(CLONE_NEWUSER)) and AppArmor confines (mount
+# propagation). Set to "1" to run sandbox Pods with seccomp/AppArmor
+# Unconfined while keeping runAsNonRoot, dropped caps and
+# allowPrivilegeEscalation=false — isolation then comes from the user
+# namespace bwrap itself creates.
+UNCONFINED_SANDBOX_ENV_VAR: str = "OMNIGENT_KUBERNETES_UNCONFINED_SANDBOX"
+
+
+def _unconfined_sandbox_from_env() -> bool:
+    """Whether UNCONFINED_SANDBOX_ENV_VAR opts sandbox Pods out of seccomp/AppArmor."""
+    return os.environ.get(UNCONFINED_SANDBOX_ENV_VAR, "").strip() == "1"
+
 """Environment variable naming (comma-separated) the SERVER-process environment
 variables whose values are injected as literal ``env`` into every sandbox Pod.
 Prefer :data:`SANDBOX_SECRET_ENV_VAR` for credentials. The
@@ -684,6 +700,15 @@ def build_pod_manifest(
     _extra_tolerations = _tolerations_from_env()
     if _extra_tolerations:
         spec["tolerations"] = _extra_tolerations
+    # PATCH KIAMTECH : seccomp/AppArmor Unconfined pour laisser bwrap créer
+    # ses user namespaces (terminaux natifs : Codex/Pi TUI). runAsNonRoot,
+    # drop ALL et allowPrivilegeEscalation=false restent en place.
+    if _unconfined_sandbox_from_env():
+        pod_security = spec["securityContext"]
+        assert isinstance(pod_security, dict)
+        pod_security["seccompProfile"] = {"type": "Unconfined"}
+        # Champ pod-level appArmorProfile : K8s >= 1.30.
+        pod_security["appArmorProfile"] = {"type": "Unconfined"}
     return {
         "apiVersion": "v1",
         "kind": "Pod",
